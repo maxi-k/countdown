@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8">
+    <title>Countdown</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+      :root { --card-bg: #ffffff; --ink: #111; }
+      html, body {
+        width: 100%; height: 100%; margin: 0;
+        font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+        display: flex; justify-content: center; align-items: center; flex-direction: column;
+      }
+      /* Full-page countdown view */
+      #countdown {
+        width: 100%; text-align: center; display: none; padding: 2rem 1rem;
+      }
+      /* Render text crisply in front of any background without a box */
+      /*#countdown .blend, #preview .blend { mix-blend-mode: difference; }*/
+      #countdown .blend, #preview .blend { color: #fff; text-shadow: 0 2px 10px rgba(0,0,0,.35); }
+
+      #title { font-size: 2rem; font-weight: 600; margin-bottom: .25em; }
+      #time  { font-size: 3rem; font-weight: 800; letter-spacing: .03em; }
+      #target-when { font-size: .9rem; opacity: .85; margin-top: .6rem; }
+
+      /* Create form + live preview */
+      #create-form { width: min(720px, 92vw); display: none; gap: 1rem; }
+      #preview {
+        width: 100%; text-align: center; padding: 1.25rem 1rem; display: none;
+      }
+
+      #preview #title { font-size: 1.2rem; }
+      #preview #time  { font-size: 2rem; }
+      #preview #target-when { font-size: .85rem; }
+
+      .card { width: 100%; padding: 1.25rem; border-radius: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.08); background: var(--card-bg); }
+      .row { display: flex; gap: 1rem; flex-wrap: wrap; }
+      .field { flex: 1 1 220px; display: flex; flex-direction: column; margin-bottom: 1rem; }
+      label { font-size: .9rem; margin-bottom: .35rem; }
+      input[type="text"], input[type="datetime-local"] {
+        font-size: 1rem; padding: .6rem .7rem; border-radius: 10px; border: 1px solid #ddd; outline: none;
+      }
+      input[type="color"] { height: 42px; border: 1px solid #ddd; border-radius: 10px; background: #fff; padding: 0; }
+      .actions { display: flex; gap: .6rem; justify-content: flex-end; margin-top: .4rem; }
+      button, .linkish {
+        border: none; border-radius: 999px; padding: .7rem 1rem; font-size: 1rem; cursor: pointer; background: #111; color: #fff;
+      }
+      .secondary { background: #eee; color: #111; }
+      .note { font-size: .85rem; opacity: .85; margin-top: .8rem; }
+
+      /* Small edit button for the counter view */
+      #edit-btn {
+        position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%);
+        padding: .5rem .9rem; font-size: .95rem; border-radius: 999px; border: none; cursor: pointer;
+        background: rgba(255,255,255,.92); color: #111; box-shadow: 0 6px 20px rgba(0,0,0,.25); display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Countdown view -->
+    <div id="countdown">
+      <div id="title" class="blend"></div>
+      <div id="time" class="blend"></div>
+      <div id="target-when" class="blend"></div>
+    </div>
+
+    <!-- Create form with live preview -->
+    <div id="create-form">
+      <div id="preview">
+        <div id="preview-title" class="blend"></div>
+        <div id="preview-time" class="blend"></div>
+        <div id="preview-when" class="blend"></div>
+      </div>
+      <div class="card">
+        <form id="make-form">
+          <div class="row">
+            <div class="field">
+              <label for="title-input">Titel</label>
+              <input id="title-input" type="text" placeholder="Launch, Geburtstag, Deadline…" required>
+            </div>
+            <div class="field">
+              <label for="dt-input">Zieldatum & Uhrzeit</label>
+              <input id="dt-input" type="datetime-local" required>
+            </div>
+            <div class="field" style="max-width:180px">
+              <label for="bg-input">Hintergrundfarbe</label>
+              <input id="bg-input" type="color" value="#000000">
+            </div>
+          </div>
+          <div class="actions">
+            <button type="submit">Link erstellen</button>
+            <button id="copy-link" class="secondary" type="button">Link kopieren</button>
+          </div>
+          <div class="note" id="link-out"></div>
+        </form>
+      </div>
+    </div>
+
+    <button id="edit-btn" type="button">Bearbeiten</button>
+
+    <script>
+      // URL-safe base64 helpers (UTF-8)
+      const b64urlEncode = (obj) => {
+        const json = JSON.stringify(obj);
+        const b64 = btoa(unescape(encodeURIComponent(json)));
+        return b64.replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+      };
+      const b64urlDecode = (s) => {
+        const base = (s || '').replace(/-/g,'+').replace(/_/g,'/');
+        const pad = base.length % 4 ? '='.repeat(4 - (base.length % 4)) : '';
+        const json = decodeURIComponent(escape(atob(base + pad)));
+        return JSON.parse(json);
+      };
+
+      const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[c]));
+      const fmtPad = (n) => n.toString().padStart(2,'0');
+
+      // Central draw routine used for both the full view and the preview
+      const drawCountdown = (state, root, opts={}) => {
+        // cleanup existing interval on this root
+        if (root.__timer) { clearInterval(root.__timer); root.__timer = null; }
+
+        const titleEl = root.querySelector('#' + (opts.prefix || '') + 'title') || root.querySelector('#title');
+        const timeEl  = root.querySelector('#' + (opts.prefix || '') + 'time')  || root.querySelector('#time');
+        const whenEl  = root.querySelector('#' + (opts.prefix || '') + 'when')  || root.querySelector('#target-when');
+
+        titleEl.innerHTML = esc(state.title || 'Countdown');
+        const target = new Date(state.targetISO);
+        const fmtWhen = () => {
+          const d = target;
+          const tz = Intl.DateTimeFormat('de-DE').resolvedOptions().timeZone || 'Ortszeit';
+          return d.toLocaleString('de-DE', {year:'numeric', month:'short', day:'2-digit', hour:'2-digit', minute:'2-digit'}) + ` (${tz})`;
+        };
+        // whenEl.textContent = `Bis: ${fmtWhen()}`;
+
+        const tick = () => {
+          const now = new Date();
+          let ms = target - now; if (ms < 0) ms = 0;
+          const totalSeconds = Math.floor(ms / 1000);
+          // const days = Math.floor(totalSeconds / 86400);
+          const hours = Math.floor((totalSeconds / 3600));//  / 3600);
+          const mins = Math.floor((totalSeconds % 3600) / 60);
+          const secs = totalSeconds % 60;
+          const parts = [ `${fmtPad(hours)}h ${fmtPad(mins)}m ${fmtPad(secs)}s` ].filter(Boolean);
+          timeEl.textContent = parts.join(' — ');
+        };
+        tick();
+        root.__timer = setInterval(tick, 1000);
+      };
+
+      const renderCreate = (elem, prefillState=null) => {
+        elem.style.display = 'block';
+        const preview = document.getElementById('preview');
+        preview.style.display = 'block';
+
+        const form = document.getElementById('make-form');
+        const titleIn = document.getElementById('title-input');
+        const dtIn = document.getElementById('dt-input');
+        const bgIn = document.getElementById('bg-input');
+        const linkOut = document.getElementById('link-out');
+        const copyBtn = document.getElementById('copy-link');
+
+        // Pre-fill from state or default now+1h
+        if (prefillState) {
+          titleIn.value = prefillState.title || 'Countdown';
+          try {
+              let date = new Date(prefillState.targetISO);
+              date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+              dtIn.value = date.toISOString().slice(0,16);
+          } catch {
+              console.log('error setting date from state');
+          }
+          if (prefillState.bg) bgIn.value = prefillState.bg;
+          document.body.style.backgroundColor = prefillState.bg || '#000000';
+        }
+        if (!dtIn.value) {
+          const now = new Date(); now.setMinutes(now.getMinutes() - now.getTimezoneOffset() + 60);
+          dtIn.value = now.toISOString().slice(0,16);
+        }
+
+        const buildState = () => {
+          const target = new Date(dtIn.value);
+          return {
+            title: titleIn.value.trim() || 'Countdown',
+            targetISO: target.toISOString(),
+            bg: bgIn.value || '#000000',
+            createdAt: new Date().toISOString(),
+            v: 2
+          };
+        };
+
+        const updateEverything = () => {
+          const s = buildState();
+          // update link preview (German)
+          const enc = b64urlEncode(s);
+          const url = `${location.origin}${location.pathname}?state=${enc}`;
+          linkOut.innerHTML = `Freigabe-Link: <a class="linkish" href="${url}">Countdown öffnen</a>`;
+          // live preview + body bg
+          document.body.style.backgroundColor = s.bg;
+          drawCountdown(s, document.getElementById('preview'), { prefix: 'preview-' });
+          return url;
+        };
+
+        form.addEventListener('input', updateEverything);
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const enc = b64urlEncode(buildState());
+          location.search = `state=${enc}`;
+        });
+
+        copyBtn.addEventListener('click', async () => {
+          const url = updateEverything();
+          try { await navigator.clipboard.writeText(url); copyBtn.textContent = 'Kopiert'; setTimeout(()=>copyBtn.textContent='Link kopieren', 1200); } catch { window.prompt('URL kopieren:', url); }
+        });
+
+        updateEverything();
+      };
+
+      const renderCounter = (cntElem, urlstate) => {
+        let state;
+        try { state = b64urlDecode(urlstate); } catch (e) {
+          document.getElementById('create-form').style.display = 'block';
+          cntElem.style.display = 'none';
+          return;
+        }
+
+        document.body.style.backgroundColor = state.bg || '#000000';
+        document.title = (state.title ? `${state.title} — Countdown` : 'Countdown');
+
+        cntElem.style.display = 'block';
+        drawCountdown(state, document, {});
+
+        // show edit button to switch back to form with prefilled state
+        const editBtn = document.getElementById('edit-btn');
+        editBtn.style.display = 'block';
+        editBtn.onclick = () => {
+          cntElem.style.display = 'none';
+          document.getElementById('edit-btn').style.display = 'none';
+          const form = document.getElementById('create-form');
+          renderCreate(form, state);
+        };
+      };
+
+      // Router
+      const render = () => {
+        const params = new URLSearchParams(document.location.search);
+        const cnt = document.getElementById('countdown');
+        const create = document.getElementById('create-form');
+        const urlstate = params.get('state');
+        if (!urlstate || urlstate === 'create' || urlstate === 'createe') {
+          renderCreate(create);
+        } else {
+          renderCounter(cnt, urlstate);
+        }
+      };
+
+      if (document.readyState !== 'loading') render();
+      else document.addEventListener('DOMContentLoaded', render);
+    </script>
+  </body>
+</html>
